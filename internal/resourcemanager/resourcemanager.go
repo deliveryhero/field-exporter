@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"sort"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 )
 
 var (
@@ -23,18 +25,19 @@ var (
 
 type PreferredResources interface {
 	ServerPreferredResources() ([]*metav1.APIResourceList, error)
+	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
 }
 
 func NewResourceManager(client PreferredResources) (*ResourceManager, error) {
-	resources, err := supportedResources(client)
-	if err != nil {
+	manager := &ResourceManager{client: client}
+	if _, err := manager.Resources(); err != nil {
 		return nil, err
 	}
-	return &ResourceManager{supportedResources: resources}, nil
+	return manager, nil
 }
 
 type ResourceManager struct {
-	supportedResources map[schema.GroupVersionKind]struct{}
+	client PreferredResources
 }
 
 func (r *ResourceManager) Validate(apiVersion, kind string) error {
@@ -49,21 +52,30 @@ func (r *ResourceManager) Validate(apiVersion, kind string) error {
 		return fmt.Errorf("unsupported GroupVersion %s, group must have suffix in %v", gv, supportedSuffixes)
 	}
 
-	gvk := schema.GroupVersionKind{
-		Group:   gv.Group,
-		Version: gv.Version,
-		Kind:    kind,
-	}
+	gvk := gv.WithKind(kind)
+	unsupported := fmt.Errorf("unsupported resource: %s (the CRD may not be installed on the cluster)", gvk)
 
-	if _, ok := r.supportedResources[gvk]; !ok {
-		return fmt.Errorf("unsupported resource: %s", gvk)
+	list, err := r.client.ServerResourcesForGroupVersion(gv.String())
+	if apierrors.IsNotFound(err) {
+		return unsupported
 	}
-	return nil
+	if err != nil {
+		return fmt.Errorf("discovering resources of %s: %w", gv, err)
+	}
+	if list == nil {
+		return unsupported
+	}
+	for _, resource := range list.APIResources {
+		if resource.Kind == kind {
+			return nil
+		}
+	}
+	return unsupported
 }
 
 func supportedResources(client PreferredResources) (map[schema.GroupVersionKind]struct{}, error) {
 	preferredResources, err := client.ServerPreferredResources()
-	if err != nil {
+	if err != nil && (!discovery.IsGroupDiscoveryFailedError(err) || len(preferredResources) == 0) {
 		return nil, err
 	}
 	output := make(map[schema.GroupVersionKind]struct{})
@@ -86,10 +98,14 @@ func supportedResources(client PreferredResources) (map[schema.GroupVersionKind]
 	return output, nil
 }
 
-func (r *ResourceManager) Resources() []schema.GroupVersionKind {
-	output := make([]schema.GroupVersionKind, 0, len(r.supportedResources))
-	for gvk := range r.supportedResources {
+func (r *ResourceManager) Resources() ([]schema.GroupVersionKind, error) {
+	resources, err := supportedResources(r.client)
+	if err != nil {
+		return nil, err
+	}
+	output := make([]schema.GroupVersionKind, 0, len(resources))
+	for gvk := range resources {
 		output = append(output, gvk)
 	}
-	return output
+	return output, nil
 }

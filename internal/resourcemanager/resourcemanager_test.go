@@ -1,11 +1,15 @@
 package resourcemanager
 
 import (
+	"errors"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 )
 
 func TestRMValidate(t *testing.T) {
@@ -71,6 +75,20 @@ func TestRMValidate(t *testing.T) {
 
 type testPreferredResources struct {
 	gvks []schema.GroupVersionKind
+	err  error
+}
+
+func (r *testPreferredResources) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+	list := &metav1.APIResourceList{GroupVersion: groupVersion}
+	for _, gvk := range r.gvks {
+		if gvk.GroupVersion().String() == groupVersion {
+			list.APIResources = append(list.APIResources, metav1.APIResource{Kind: gvk.Kind})
+		}
+	}
+	if len(list.APIResources) == 0 {
+		return nil, apierrors.NewNotFound(schema.GroupResource{}, groupVersion)
+	}
+	return list, nil
 }
 
 func (r *testPreferredResources) ServerPreferredResources() ([]*metav1.APIResourceList, error) {
@@ -83,7 +101,74 @@ func (r *testPreferredResources) ServerPreferredResources() ([]*metav1.APIResour
 			},
 		})
 	}
-	return apiResources, nil
+	return apiResources, r.err
+}
+
+func TestRMValidateAcceptsGVKRegisteredAfterStartup(t *testing.T) {
+	client := &testPreferredResources{gvks: []schema.GroupVersionKind{
+		{Group: "rds.services.k8s.aws", Version: "v1alpha1", Kind: "DBCluster"},
+	}}
+	rm, err := NewResourceManager(client)
+	require.NoError(t, err)
+
+	err = rm.Validate("elasticache.services.k8s.aws/v1alpha1", "ReplicationGroup")
+	require.ErrorContains(t, err, "unsupported resource: elasticache.services.k8s.aws/v1alpha1, Kind=ReplicationGroup")
+	require.ErrorContains(t, err, "the CRD may not be installed on the cluster")
+
+	client.gvks = append(client.gvks, schema.GroupVersionKind{Group: "elasticache.services.k8s.aws", Version: "v1alpha1", Kind: "ReplicationGroup"})
+
+	require.NoError(t, rm.Validate("elasticache.services.k8s.aws/v1alpha1", "ReplicationGroup"))
+	require.ErrorContains(t, rm.Validate("elasticache.services.k8s.aws/v1alpha1", "CacheCluster"), "unsupported resource")
+}
+
+func TestRMResourcesToleratesPartialDiscoveryFailure(t *testing.T) {
+	dbClusterGVK := schema.GroupVersionKind{Group: "rds.services.k8s.aws", Version: "v1alpha1", Kind: "DBCluster"}
+	client := &testPreferredResources{
+		gvks: []schema.GroupVersionKind{dbClusterGVK},
+		err: &discovery.ErrGroupDiscoveryFailed{
+			Groups: map[schema.GroupVersion]error{{Group: "metrics.k8s.io", Version: "v1beta1"}: errors.New("unavailable")},
+		},
+	}
+	rm, err := NewResourceManager(client)
+	require.NoError(t, err)
+
+	gvks, err := rm.Resources()
+	require.NoError(t, err)
+	require.Equal(t, []schema.GroupVersionKind{dbClusterGVK}, gvks)
+}
+
+func TestRMResourcesReflectsCRDsRegisteredAfterStartup(t *testing.T) {
+	client := &testPreferredResources{}
+	rm, err := NewResourceManager(client)
+	require.NoError(t, err)
+
+	gvks, err := rm.Resources()
+	require.NoError(t, err)
+	require.Empty(t, gvks)
+
+	replicationGroup := schema.GroupVersionKind{Group: "elasticache.services.k8s.aws", Version: "v1alpha1", Kind: "ReplicationGroup"}
+	client.gvks = append(client.gvks, replicationGroup)
+
+	gvks, err = rm.Resources()
+	require.NoError(t, err)
+	require.Equal(t, []schema.GroupVersionKind{replicationGroup}, gvks)
+}
+
+type nilListDiscovery struct {
+	testPreferredResources
+}
+
+func (*nilListDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return nil, nil
+}
+
+func TestRMValidateRejectsNilDiscoveryList(t *testing.T) {
+	rm, err := NewResourceManager(&nilListDiscovery{})
+	require.NoError(t, err)
+
+	err = rm.Validate("rds.services.k8s.aws/v1alpha1", "DBCluster")
+
+	require.ErrorContains(t, err, "unsupported resource: rds.services.k8s.aws/v1alpha1, Kind=DBCluster")
 }
 
 func TestRMResources(t *testing.T) {
@@ -137,7 +222,8 @@ func TestRMResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rm, err := NewResourceManager(&testPreferredResources{gvks: tc.registeredGVKs})
 			require.NoError(t, err)
-			gvks := rm.Resources()
+			gvks, err := rm.Resources()
+			require.NoError(t, err)
 			require.ElementsMatch(t, tc.expectedGVKs, gvks)
 		})
 	}
