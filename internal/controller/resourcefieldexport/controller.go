@@ -192,6 +192,7 @@ func (r *Reconciler) watchNewResources(ctx context.Context, c controller.Control
 		logger.Error(err, "failed to discover resources to watch")
 		return
 	}
+	logger.Info("resources discovered", "discoveredResources", len(gvks))
 	for _, gvk := range gvks {
 		if _, ok := watched[gvk]; ok {
 			continue

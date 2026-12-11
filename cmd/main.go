@@ -102,12 +102,6 @@ func main() {
 		setupLog.Error(err, "unable to create resource manager")
 		os.Exit(1)
 	}
-	resources, err := resourceManager.Resources()
-	if err != nil {
-		setupLog.Error(err, "unable to discover resources")
-		os.Exit(1)
-	}
-	setupLog.Info("resource manager initialized", "discoveredResources", len(resources))
 
 	if err = (&resourcefieldexport.Reconciler{
 		Client:  mgr.GetClient(),
