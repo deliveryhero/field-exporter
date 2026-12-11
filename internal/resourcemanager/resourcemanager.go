@@ -62,6 +62,9 @@ func (r *ResourceManager) Validate(apiVersion, kind string) error {
 	if err != nil {
 		return fmt.Errorf("discovering resources of %s: %w", gv, err)
 	}
+	if list == nil {
+		return unsupported
+	}
 	for _, resource := range list.APIResources {
 		if resource.Kind == kind {
 			return nil

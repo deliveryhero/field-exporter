@@ -118,6 +118,23 @@ func TestRMValidateAcceptsGVKRegisteredAfterStartup(t *testing.T) {
 	require.ErrorContains(t, rm.Validate("elasticache.services.k8s.aws/v1alpha1", "CacheCluster"), "unsupported resource")
 }
 
+type nilListDiscovery struct {
+	testPreferredResources
+}
+
+func (*nilListDiscovery) ServerResourcesForGroupVersion(string) (*metav1.APIResourceList, error) {
+	return nil, nil
+}
+
+func TestRMValidateRejectsNilDiscoveryList(t *testing.T) {
+	rm, err := NewResourceManager(&nilListDiscovery{})
+	require.NoError(t, err)
+
+	err = rm.Validate("rds.services.k8s.aws/v1alpha1", "DBCluster")
+
+	require.ErrorContains(t, err, "unsupported resource: rds.services.k8s.aws/v1alpha1, Kind=DBCluster")
+}
+
 func TestRMResources(t *testing.T) {
 	secretGVK := schema.GroupVersionKind{Version: "v1", Kind: "Secret"}
 	redisGVK := schema.GroupVersionKind{Group: "redis.cnrm.cloud.google.com", Version: "v1beta1", Kind: "RedisInstance"}
