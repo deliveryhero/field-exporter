@@ -28,16 +28,15 @@ type PreferredResources interface {
 }
 
 func NewResourceManager(client PreferredResources) (*ResourceManager, error) {
-	resources, err := supportedResources(client)
-	if err != nil {
+	manager := &ResourceManager{client: client}
+	if _, err := manager.Resources(); err != nil {
 		return nil, err
 	}
-	return &ResourceManager{client: client, supportedResources: resources}, nil
+	return manager, nil
 }
 
 type ResourceManager struct {
-	client             PreferredResources
-	supportedResources map[schema.GroupVersionKind]struct{}
+	client PreferredResources
 }
 
 func (r *ResourceManager) Validate(apiVersion, kind string) error {
@@ -95,10 +94,14 @@ func supportedResources(client PreferredResources) (map[schema.GroupVersionKind]
 	return output, nil
 }
 
-func (r *ResourceManager) Resources() []schema.GroupVersionKind {
-	output := make([]schema.GroupVersionKind, 0, len(r.supportedResources))
-	for gvk := range r.supportedResources {
+func (r *ResourceManager) Resources() ([]schema.GroupVersionKind, error) {
+	resources, err := supportedResources(r.client)
+	if err != nil {
+		return nil, err
+	}
+	output := make([]schema.GroupVersionKind, 0, len(resources))
+	for gvk := range resources {
 		output = append(output, gvk)
 	}
-	return output
+	return output, nil
 }

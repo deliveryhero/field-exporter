@@ -19,27 +19,34 @@ package resourcefieldexport
 import (
 	"context"
 	"fmt"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder" // Required for Watching
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/handler" // Required for Watching
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate" // Required for Watching
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	gdpv1alpha1 "github.com/deliveryhero/field-exporter/api/v1alpha1"
 	"github.com/deliveryhero/field-exporter/internal/resourcemanager"
 )
 
 const (
-	readyCondition = "Ready"
-	fromKindField  = ".spec.from.kind"
-	fromNameField  = ".spec.from.name"
+	watchSyncInterval = 5 * time.Minute
+	readyCondition    = "Ready"
+	fromKindField     = ".spec.from.kind"
+	fromNameField     = ".spec.from.name"
 )
 
 // Reconciler reconciles a ResourceFieldExport object
@@ -165,9 +172,40 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 
-	controllerBuilder := ctrl.NewControllerManagedBy(mgr).For(&gdpv1alpha1.ResourceFieldExport{})
-	controllerBuilder = r.setupWatches(controllerBuilder)
-	return controllerBuilder.Complete(r)
+	c, err := ctrl.NewControllerManagedBy(mgr).For(&gdpv1alpha1.ResourceFieldExport{}).Build(r)
+	if err != nil {
+		return err
+	}
+	watched := make(map[schema.GroupVersionKind]struct{})
+	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		wait.UntilWithContext(ctx, func(ctx context.Context) {
+			r.watchNewResources(ctx, c, mgr.GetCache(), watched)
+		}, watchSyncInterval)
+		return nil
+	}))
+}
+
+func (r *Reconciler) watchNewResources(ctx context.Context, c controller.Controller, cache cache.Cache, watched map[schema.GroupVersionKind]struct{}) {
+	logger := log.FromContext(ctx)
+	gvks, err := r.Manager.Resources()
+	if err != nil {
+		logger.Error(err, "failed to discover resources to watch")
+		return
+	}
+	for _, gvk := range gvks {
+		if _, ok := watched[gvk]; ok {
+			continue
+		}
+		var object client.Object = &metav1.PartialObjectMetadata{}
+		object.GetObjectKind().SetGroupVersionKind(gvk)
+		src := source.Kind(cache, object, handler.EnqueueRequestsFromMapFunc(r.findFieldExports), predicate.ResourceVersionChangedPredicate{})
+		if err := c.Watch(src); err != nil {
+			logger.Error(err, "failed to watch resource", "gvk", gvk.String())
+			continue
+		}
+		watched[gvk] = struct{}{}
+		logger.Info("watching resource", "gvk", gvk.String())
+	}
 }
 
 func (r *Reconciler) findFieldExports(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -214,17 +252,4 @@ func (r *Reconciler) resource(ctx context.Context, group, version, kind, name, n
 		return nil, fmt.Errorf("failed to get %s/%s with name %s in namespace %s", group, version, name, namespace)
 	}
 	return u.Object, nil
-}
-
-func (r *Reconciler) setupWatches(controllerBuilder *ctrl.Builder) *ctrl.Builder {
-	for _, resourceGVK := range r.Manager.Resources() {
-		unstructuredResource := &unstructured.Unstructured{}
-		unstructuredResource.SetGroupVersionKind(resourceGVK)
-		controllerBuilder = controllerBuilder.WatchesMetadata(
-			unstructuredResource,
-			handler.EnqueueRequestsFromMapFunc(r.findFieldExports),
-			builder.WithPredicates(predicate.ResourceVersionChangedPredicate{}),
-		)
-	}
-	return controllerBuilder
 }

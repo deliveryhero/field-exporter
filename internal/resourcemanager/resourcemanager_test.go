@@ -118,6 +118,23 @@ func TestRMValidateAcceptsGVKRegisteredAfterStartup(t *testing.T) {
 	require.ErrorContains(t, rm.Validate("elasticache.services.k8s.aws/v1alpha1", "CacheCluster"), "unsupported resource")
 }
 
+func TestRMResourcesReflectsCRDsRegisteredAfterStartup(t *testing.T) {
+	client := &testPreferredResources{}
+	rm, err := NewResourceManager(client)
+	require.NoError(t, err)
+
+	gvks, err := rm.Resources()
+	require.NoError(t, err)
+	require.Empty(t, gvks)
+
+	replicationGroup := schema.GroupVersionKind{Group: "elasticache.services.k8s.aws", Version: "v1alpha1", Kind: "ReplicationGroup"}
+	client.gvks = append(client.gvks, replicationGroup)
+
+	gvks, err = rm.Resources()
+	require.NoError(t, err)
+	require.Equal(t, []schema.GroupVersionKind{replicationGroup}, gvks)
+}
+
 func TestRMResources(t *testing.T) {
 	secretGVK := schema.GroupVersionKind{Version: "v1", Kind: "Secret"}
 	redisGVK := schema.GroupVersionKind{Group: "redis.cnrm.cloud.google.com", Version: "v1beta1", Kind: "RedisInstance"}
@@ -169,7 +186,8 @@ func TestRMResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rm, err := NewResourceManager(&testPreferredResources{gvks: tc.registeredGVKs})
 			require.NoError(t, err)
-			gvks := rm.Resources()
+			gvks, err := rm.Resources()
+			require.NoError(t, err)
 			require.ElementsMatch(t, tc.expectedGVKs, gvks)
 		})
 	}
