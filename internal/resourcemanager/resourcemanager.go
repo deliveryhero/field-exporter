@@ -72,7 +72,7 @@ func (r *ResourceManager) Validate(apiVersion, kind string) error {
 
 func supportedResources(client PreferredResources) (map[schema.GroupVersionKind]struct{}, error) {
 	preferredResources, err := client.ServerPreferredResources()
-	if err != nil && !(discovery.IsGroupDiscoveryFailedError(err) && len(preferredResources) > 0) {
+	if err != nil && (!discovery.IsGroupDiscoveryFailedError(err) || len(preferredResources) == 0) {
 		return nil, err
 	}
 	output := make(map[schema.GroupVersionKind]struct{})
