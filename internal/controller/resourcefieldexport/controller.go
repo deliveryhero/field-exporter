@@ -43,11 +43,12 @@ import (
 )
 
 const (
-	watchSyncInterval = 5 * time.Minute
-	readyCondition    = "Ready"
-	fromKindField     = ".spec.from.kind"
-	fromNameField     = ".spec.from.name"
+	readyCondition = "Ready"
+	fromKindField  = ".spec.from.kind"
+	fromNameField  = ".spec.from.name"
 )
+
+var watchSyncInterval = 5 * time.Minute
 
 // Reconciler reconciles a ResourceFieldExport object
 type Reconciler struct {
