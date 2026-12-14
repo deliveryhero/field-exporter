@@ -32,6 +32,8 @@ import (
 	. "github.com/onsi/gomega"    //nolint:revive
 
 	admissionv1 "k8s.io/api/admission/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+
 	//+kubebuilder:scaffold:imports
 
 	"github.com/deliveryhero/field-exporter/internal/resourcemanager"
@@ -99,6 +101,9 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	err = admissionv1.AddToScheme(scheme)
+	Expect(err).NotTo(HaveOccurred())
+
+	err = apiextensionsv1.AddToScheme(scheme)
 	Expect(err).NotTo(HaveOccurred())
 
 	//+kubebuilder:scaffold:scheme

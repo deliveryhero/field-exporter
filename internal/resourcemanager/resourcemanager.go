@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -23,6 +24,7 @@ var (
 
 type PreferredResources interface {
 	ServerPreferredResources() ([]*metav1.APIResourceList, error)
+	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
 }
 
 func NewResourceManager(client PreferredResources) (*ResourceManager, error) {
@@ -30,10 +32,11 @@ func NewResourceManager(client PreferredResources) (*ResourceManager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ResourceManager{supportedResources: resources}, nil
+	return &ResourceManager{client: client, supportedResources: resources}, nil
 }
 
 type ResourceManager struct {
+	client             PreferredResources
 	supportedResources map[schema.GroupVersionKind]struct{}
 }
 
@@ -49,16 +52,25 @@ func (r *ResourceManager) Validate(apiVersion, kind string) error {
 		return fmt.Errorf("unsupported GroupVersion %s, group must have suffix in %v", gv, supportedSuffixes)
 	}
 
-	gvk := schema.GroupVersionKind{
-		Group:   gv.Group,
-		Version: gv.Version,
-		Kind:    kind,
-	}
+	gvk := gv.WithKind(kind)
+	unsupported := fmt.Errorf("unsupported resource: %s (the CRD may not be installed on the cluster)", gvk)
 
-	if _, ok := r.supportedResources[gvk]; !ok {
-		return fmt.Errorf("unsupported resource: %s", gvk)
+	list, err := r.client.ServerResourcesForGroupVersion(gv.String())
+	if apierrors.IsNotFound(err) {
+		return unsupported
 	}
-	return nil
+	if err != nil {
+		return fmt.Errorf("discovering resources of %s: %w", gv, err)
+	}
+	if list == nil {
+		return unsupported
+	}
+	for _, resource := range list.APIResources {
+		if resource.Kind == kind {
+			return nil
+		}
+	}
+	return unsupported
 }
 
 func supportedResources(client PreferredResources) (map[schema.GroupVersionKind]struct{}, error) {
